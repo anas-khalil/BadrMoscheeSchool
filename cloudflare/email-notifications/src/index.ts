@@ -5,6 +5,8 @@ type Env = {
   FIREBASE_SERVICE_ACCOUNT_JSON: string;
   ALLOWED_ORIGIN: string;
   ASSIGNMENT_FILES: R2Bucket;
+  ATTACHMENT_EMAIL_LINK_SECRET: string;
+  ATTACHMENT_EMAIL_LINK_BASE_URL: string;
 };
 
 type FsValue = { stringValue?: string; booleanValue?: boolean; integerValue?: string; timestampValue?: string; arrayValue?: { values?: FsValue[] }; mapValue?: { fields?: Record<string, FsValue> } };
@@ -48,6 +50,39 @@ function docId(doc: FsDoc) {
 function escapeHtml(value: string) {
   return value.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c));
 }
+
+const EMAIL_ATTACHMENT_LINK_TTL_SECONDS = 14 * 24 * 60 * 60;
+type EmailAttachmentLinkPayload = { uid: string; assignmentId: string; attachmentId: string; exp: number };
+
+async function emailAttachmentSigningKey(env: Env, usages: KeyUsage[]) {
+  if (!env.ATTACHMENT_EMAIL_LINK_SECRET || env.ATTACHMENT_EMAIL_LINK_SECRET.length < 32) {
+    throw new Error('ATTACHMENT_EMAIL_LINK_SECRET must contain at least 32 characters');
+  }
+  return crypto.subtle.importKey('raw', new TextEncoder().encode(env.ATTACHMENT_EMAIL_LINK_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, usages);
+}
+
+async function createEmailAttachmentToken(env: Env, payload: EmailAttachmentLinkPayload) {
+  const encodedPayload = b64url(new TextEncoder().encode(JSON.stringify(payload)));
+  const key = await emailAttachmentSigningKey(env, ['sign']);
+  const signature = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(encodedPayload));
+  return encodedPayload + '.' + b64url(new Uint8Array(signature));
+}
+
+async function verifyEmailAttachmentToken(env: Env, token: string): Promise<EmailAttachmentLinkPayload | null> {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 2) return null;
+    const key = await emailAttachmentSigningKey(env, ['verify']);
+    const valid = await crypto.subtle.verify('HMAC', key, unb64(parts[1]), new TextEncoder().encode(parts[0]));
+    if (!valid) return null;
+    const payload = JSON.parse(new TextDecoder().decode(unb64(parts[0]))) as EmailAttachmentLinkPayload;
+    if (!payload.uid || !payload.assignmentId || !payload.attachmentId || !Number.isInteger(payload.exp) || payload.exp <= Math.floor(Date.now() / 1000)) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
 
 async function googleToken(env: Env) {
   const sa = JSON.parse(env.FIREBASE_SERVICE_ACCOUNT_JSON) as { client_email: string; private_key: string };
@@ -148,11 +183,18 @@ function emailCopy(locale: 'en' | 'de' | 'ar', type: string, name: string, detai
   };
 }
 
-async function sendEmail(env: Env, email: string, name: string, locale: 'en' | 'de' | 'ar', type: string, details: string) {
+async function sendEmail(env: Env, email: string, name: string, locale: 'en' | 'de' | 'ar', type: string, details: string, attachmentLinks: Array<{ name: string; url: string }> = []) {
   const copy = emailCopy(locale, type, name, details);
+  const attachmentHeading = locale === 'ar' ? 'المرفقات (روابط آمنة صالحة لمدة 14 يومًا)' : locale === 'de' ? 'Anhänge (sichere Links, 14 Tage gültig)' : 'Attachments (secure links, valid for 14 days)';
+  const attachmentHtml = attachmentLinks.length
+    ? '<h3>' + escapeHtml(attachmentHeading) + '</h3><ul>' + attachmentLinks.map((item) => '<li><a href="' + escapeHtml(item.url) + '">' + escapeHtml(item.name) + '</a></li>').join('') + '</ul>'
+    : '';
+  const attachmentText = attachmentLinks.length
+    ? '\\n\\n' + attachmentHeading + ':\\n' + attachmentLinks.map((item) => item.name + ': ' + item.url).join('\\n')
+    : '';
   const html = '<!doctype html><html lang="' + locale + '" dir="' + (locale === 'ar' ? 'rtl' : 'ltr') + '"><body style="font-family:Arial,sans-serif;line-height:1.6;max-width:640px;margin:40px auto;padding:24px"><h2>' +
-    escapeHtml(copy.subject) + '</h2><p>' + escapeHtml(copy.body).replace(/\n/g, '<br>') +
-    '</p><p><a href="https://badrschule.com">Badr Mosque School</a></p></body></html>';
+    escapeHtml(copy.subject) + '</h2><p>' + escapeHtml(copy.body).replace(/\\n/g, '<br>') +
+    '</p>' + attachmentHtml + '<p><a href="https://badrschule.com">Badr Mosque School</a></p></body></html>';
   const response = await fetch('https://api.resend.com/emails', {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + env.RESEND_API_KEY, 'Content-Type': 'application/json' },
@@ -162,7 +204,7 @@ async function sendEmail(env: Env, email: string, name: string, locale: 'en' | '
       to: [email],
       subject: copy.subject,
       html,
-      text: copy.body
+      text: copy.body + attachmentText
     })
   });
   if (!response.ok) throw new Error(await response.text());
@@ -252,7 +294,23 @@ async function processQueue(env: Env) {
         if (type === 'assignment-parent') {
           const assignment = str(notification, 'assignmentId') ? await getDoc(env, 'assignments', str(notification, 'assignmentId')!) : null;
           const student = str(notification, 'studentId') ? await getDoc(env, 'students', str(notification, 'studentId')!) : null;
-          details = 'Child: ' + (str(student || undefined, 'name') || '') + (str(assignment || undefined, 'title') ? '\nAssignment: ' + str(assignment || undefined, 'title') : '') + '\nAssignment description (Arabic): ' + (str(assignment || undefined, 'descriptionAr') || '') + '\nAssignment description (German): ' + (str(assignment || undefined, 'descriptionDe') || str(assignment || undefined, 'description') || '') + '\nDue date: ' + (str(assignment || undefined, 'dueDate') || '');
+          details = 'Child: ' + (str(student || undefined, 'name') || '') + (str(assignment || undefined, 'title') ? '\\nAssignment: ' + str(assignment || undefined, 'title') : '') + '\\nAssignment description (Arabic): ' + (str(assignment || undefined, 'descriptionAr') || '') + '\\nAssignment description (German): ' + (str(assignment || undefined, 'descriptionDe') || str(assignment || undefined, 'description') || '') + '\\nDue date: ' + (str(assignment || undefined, 'dueDate') || '');
+        }
+        let attachmentLinks: Array<{ name: string; url: string }> = [];
+        if (type === 'assignment-parent' && str(notification, 'assignmentId') && targetId) {
+          const assignmentId = str(notification, 'assignmentId')!;
+          const assignment = await getDoc(env, 'assignments', assignmentId);
+          const attachments = fsAttachments(assignment);
+          attachmentLinks = await Promise.all(attachments.map(async (attachment) => {
+            const token = await createEmailAttachmentToken(env, {
+              uid: targetId,
+              assignmentId,
+              attachmentId: attachment.id,
+              exp: Math.floor(Date.now() / 1000) + EMAIL_ATTACHMENT_LINK_TTL_SECONDS
+            });
+            const baseUrl = env.ATTACHMENT_EMAIL_LINK_BASE_URL.replace(/\\/+$/, '');
+            return { name: attachment.name, url: baseUrl + '/email/assignment-attachment?token=' + encodeURIComponent(token) };
+          }));
         }
         await sendEmail(env, email, name, locale, type, details);
       }
@@ -406,11 +464,44 @@ async function handleAssignmentFiles(request: Request, env: Env, uid: string, or
   return response({ error: 'Method not allowed' }, 405, origin);
 }
 
+async function handleEmailAttachmentLink(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+  const payload = await verifyEmailAttachmentToken(env, url.searchParams.get('token') || '');
+  const headers = { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer' };
+  if (!payload) return new Response('This download link is invalid or has expired.', { status: 403, headers });
+  const [assignment, user] = await Promise.all([
+    getDoc(env, 'assignments', payload.assignmentId),
+    activeUser(env, payload.uid)
+  ]);
+  if (!assignment || !user || str(user, 'role') !== 'parent' || !await canAccessAssignment(env, payload.uid, user, assignment, 'read')) {
+    return new Response('You are no longer authorized to access this attachment.', { status: 403, headers });
+  }
+  const attachment = fsAttachments(assignment).find((item) => item.id === payload.attachmentId);
+  if (!attachment) return new Response('Attachment not found.', { status: 404, headers });
+  const object = await env.ASSIGNMENT_FILES.get(attachment.objectKey);
+  if (!object) return new Response('File not found.', { status: 404, headers });
+  return new Response(object.body, { status: 200, headers: {
+    'Content-Type': attachment.contentType,
+    'Content-Length': String(attachment.size),
+    'Content-Disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(attachment.name),
+    'Cache-Control': 'private, no-store',
+    'Referrer-Policy': 'no-referrer',
+    'X-Content-Type-Options': 'nosniff'
+  } });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const origin = env.ALLOWED_ORIGIN || '*';
     if (request.method === 'OPTIONS') return new Response(null, { headers: { ...jsonHeaders, 'Access-Control-Allow-Origin': origin } });
     const url = new URL(request.url);
+    if (url.pathname === '/email/assignment-attachment' && request.method === 'GET') {
+      try { return await handleEmailAttachmentLink(request, env); }
+      catch (error) {
+        console.error('Email attachment download failed', error);
+        return new Response('Unable to download this attachment.', { status: 500, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer' } });
+      }
+    }
     if (url.pathname.startsWith('/api/assignments/')) {
       const token = (request.headers.get('Authorization') || '').replace(/^Bearer /, '');
       const uid = token ? await verifyFirebaseIdToken(token, env).catch(() => null) : null;
