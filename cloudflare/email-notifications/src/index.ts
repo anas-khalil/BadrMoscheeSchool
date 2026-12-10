@@ -262,7 +262,7 @@ async function processQueue(env: Env) {
           const name = str(target, 'name') || email;
           const locale = (str(target, 'language') || 'en') as 'en' | 'de' | 'ar';
           const details = locale === 'ar' ? 'فعالية جديدة: ' + title + (date ? '\nالتاريخ: ' + date : '') : locale === 'de' ? 'Neue Veranstaltung: ' + title + (date ? '\nDatum: ' + date : '') : 'New event: ' + title + (date ? '\nDate: ' + date : '');
-          await sendEmail(env, email, name, locale, type, details, attachmentLinks);
+          await sendEmail(env, email, name, locale, type, details);
         }
       } else if (type === 'new-registration') {
         const actor = users.get(str(notification, 'actorUserId') || '');
@@ -312,7 +312,7 @@ async function processQueue(env: Env) {
             return { name: attachment.name, url: baseUrl + '/email/assignment-attachment?token=' + encodeURIComponent(token) };
           }));
         }
-        await sendEmail(env, email, name, locale, type, details);
+        await sendEmail(env, email, name, locale, type, details, attachmentLinks);
       }
       await removeDoc(env, notification.name);
     } catch (error) {
