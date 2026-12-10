@@ -4,6 +4,7 @@ compatibility_date = "2026-09-26"
 
 [vars]
 ALLOWED_ORIGIN = "https://badrschule.com"
+ATTACHMENT_EMAIL_LINK_BASE_URL = "https://badr-school-email-notifications.anas-khalil-mohammed.workers.dev"
 
 [triggers]
 crons = ["* * * * *"]

@@ -55,7 +55,15 @@ The same Worker also serves private assignment-file operations. Before the first
 
 The application sends Firebase ID tokens to the Worker. The Worker checks the active Firestore account, assignment, group membership, and parent-to-child links before allowing upload, download, attachment removal, or assignment deletion. Files are streamed through authenticated Worker endpoints; the bucket is not public and no permanent download URLs are stored or exposed. Uploads are limited to five files per assignment, 10 MB per file, with PDF, DOCX, XLSX, JPG, and PNG content-type and file-signature validation.
 
-The assignment email queue remains the existing `assignment-parent` notification type. The Worker sends the Arabic and German descriptions in the existing email notification; attachments are accessed after sign-in in the application and are not emailed as public links.
+The assignment email queue remains the existing `assignment-parent` notification type. Parent emails include a direct download link for each uploaded attachment. These links are signed by the Worker, scoped to the intended parent and assignment, expire after 14 days, and re-check that the parent account is active and still linked to a child in the assignment group. The R2 bucket remains private; links are not public R2 URLs. The app queues assignment emails only after attachment uploads finish.
+
+Set the additional Worker secret once before deploying this feature:
+
+```sh
+npx wrangler secret put ATTACHMENT_EMAIL_LINK_SECRET
+```
+
+Use a randomly generated secret of at least 32 characters and keep it only in Cloudflare Worker secrets. Do not commit it or share it in chat. The link base URL is configured as `ATTACHMENT_EMAIL_LINK_BASE_URL` in `wrangler.toml`.
 
 
 ## Automated deployment from GitHub

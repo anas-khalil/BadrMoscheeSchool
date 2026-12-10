@@ -1159,6 +1159,14 @@ function App() {
         attachments: [],
         createdAt: new Date().toISOString()
       });
+      let uploadFailed = false;
+      if (assignmentFiles.length) {
+        try {
+          await uploadAssignmentFiles(createdAssignment.id, assignmentFiles);
+        } catch {
+          uploadFailed = true;
+        }
+      }
       const assignmentGroup = availableGroups.find((group) => group.id === assignmentGroupId);
       for (const student of availableStudents.filter((item) => assignmentGroup?.studentIds.includes(item.id))) {
         for (const parentId of student.parentIds || []) {
@@ -1173,14 +1181,7 @@ function App() {
           });
         }
       }
-      let uploadFailed = false;
-      if (assignmentFiles.length) {
-        try {
-          await uploadAssignmentFiles(createdAssignment.id, assignmentFiles);
-        } catch {
-          uploadFailed = true;
-        }
-      }
+      // Queue only after uploads finish so the Worker can include saved attachment metadata.
       setAssignmentDescriptionAr('');
       setAssignmentDescriptionDe('');
       setAssignmentFiles([]);
