@@ -190,10 +190,10 @@ async function sendEmail(env: Env, email: string, name: string, locale: 'en' | '
     ? '<h3>' + escapeHtml(attachmentHeading) + '</h3><ul>' + attachmentLinks.map((item) => '<li><a href="' + escapeHtml(item.url) + '">' + escapeHtml(item.name) + '</a></li>').join('') + '</ul>'
     : '';
   const attachmentText = attachmentLinks.length
-    ? '\\n\\n' + attachmentHeading + ':\\n' + attachmentLinks.map((item) => item.name + ': ' + item.url).join('\\n')
+    ? '\n\n' + attachmentHeading + ':\n' + attachmentLinks.map((item) => item.name + ': ' + item.url).join('\n')
     : '';
   const html = '<!doctype html><html lang="' + locale + '" dir="' + (locale === 'ar' ? 'rtl' : 'ltr') + '"><body style="font-family:Arial,sans-serif;line-height:1.6;max-width:640px;margin:40px auto;padding:24px"><h2>' +
-    escapeHtml(copy.subject) + '</h2><p>' + escapeHtml(copy.body).replace(/\\n/g, '<br>') +
+    escapeHtml(copy.subject) + '</h2><p>' + escapeHtml(copy.body).replace(/\n/g, '<br>') +
     '</p>' + attachmentHtml + '<p><a href="https://badrschule.com">Badr Mosque School</a></p></body></html>';
   const response = await fetch('https://api.resend.com/emails', {
     method: 'POST',
@@ -262,7 +262,7 @@ async function processQueue(env: Env) {
           const name = str(target, 'name') || email;
           const locale = (str(target, 'language') || 'en') as 'en' | 'de' | 'ar';
           const details = locale === 'ar' ? 'فعالية جديدة: ' + title + (date ? '\nالتاريخ: ' + date : '') : locale === 'de' ? 'Neue Veranstaltung: ' + title + (date ? '\nDatum: ' + date : '') : 'New event: ' + title + (date ? '\nDate: ' + date : '');
-          await sendEmail(env, email, name, locale, type, details);
+          await sendEmail(env, email, name, locale, type, details, attachmentLinks);
         }
       } else if (type === 'new-registration') {
         const actor = users.get(str(notification, 'actorUserId') || '');
@@ -294,7 +294,7 @@ async function processQueue(env: Env) {
         if (type === 'assignment-parent') {
           const assignment = str(notification, 'assignmentId') ? await getDoc(env, 'assignments', str(notification, 'assignmentId')!) : null;
           const student = str(notification, 'studentId') ? await getDoc(env, 'students', str(notification, 'studentId')!) : null;
-          details = 'Child: ' + (str(student || undefined, 'name') || '') + (str(assignment || undefined, 'title') ? '\\nAssignment: ' + str(assignment || undefined, 'title') : '') + '\\nAssignment description (Arabic): ' + (str(assignment || undefined, 'descriptionAr') || '') + '\\nAssignment description (German): ' + (str(assignment || undefined, 'descriptionDe') || str(assignment || undefined, 'description') || '') + '\\nDue date: ' + (str(assignment || undefined, 'dueDate') || '');
+          details = 'Child: ' + (str(student || undefined, 'name') || '') + (str(assignment || undefined, 'title') ? '\nAssignment: ' + str(assignment || undefined, 'title') : '') + '\nAssignment description (Arabic): ' + (str(assignment || undefined, 'descriptionAr') || '') + '\nAssignment description (German): ' + (str(assignment || undefined, 'descriptionDe') || str(assignment || undefined, 'description') || '') + '\nDue date: ' + (str(assignment || undefined, 'dueDate') || '');
         }
         let attachmentLinks: Array<{ name: string; url: string }> = [];
         if (type === 'assignment-parent' && str(notification, 'assignmentId') && targetId) {
@@ -308,7 +308,7 @@ async function processQueue(env: Env) {
               attachmentId: attachment.id,
               exp: Math.floor(Date.now() / 1000) + EMAIL_ATTACHMENT_LINK_TTL_SECONDS
             });
-            const baseUrl = env.ATTACHMENT_EMAIL_LINK_BASE_URL.replace(/\\/+$/, '');
+            const baseUrl = env.ATTACHMENT_EMAIL_LINK_BASE_URL.replace(/\/+$/, '');
             return { name: attachment.name, url: baseUrl + '/email/assignment-attachment?token=' + encodeURIComponent(token) };
           }));
         }
